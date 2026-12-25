@@ -2,6 +2,11 @@ from dataclasses import dataclass
 import re
 
 
+def _word(options: str) -> str:
+    # \b is unreliable in Devanagari, where words can end in a vowel sign.
+    return rf"(?<![\w\u0900-\u097F])(?:{options})(?![\w\u0900-\u097F])"
+
+
 @dataclass
 class RoutingDecision:
     bot: str
@@ -66,7 +71,10 @@ class ResponseRouter:
             r"\bsimple mein\b",
             r"\bsimply\b",
             r"\bexplain karo\b",
-            r"\bsamjha\b",
+            r"\bsamjha",
+            # STT writes Hindi words in Devanagari.
+            _word("उसको|उसे|उसकी|उसके|उसका|वही|यही|यह|ये"),
+            r"समझा",
         ]
 
         if any(
@@ -99,24 +107,8 @@ class ResponseRouter:
 
     @staticmethod
     def _mentions_dost(text: str) -> bool:
-        patterns = [
-            r"\bdost\b",
-            r"\broxstar dost\b",
-        ]
-
-        return any(
-            re.search(pattern, text)
-            for pattern in patterns
-        )
+        return bool(re.search(_word("dost|दोस्त"), text))
 
     @staticmethod
     def _mentions_sathi(text: str) -> bool:
-        patterns = [
-            r"\bsathi\b",
-            r"\broxstar sathi\b",
-        ]
-
-        return any(
-            re.search(pattern, text)
-            for pattern in patterns
-        )
+        return bool(re.search(_word("sathi|saathi|साथी"), text))

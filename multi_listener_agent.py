@@ -5,6 +5,7 @@ from livekit import rtc
 
 from livekit.agents import (
     AgentServer,
+    AutoSubscribe,
     JobContext,
     cli,
 )
@@ -20,6 +21,11 @@ server = AgentServer()
 
 
 listeners = {}
+
+
+async def on_transcript(speaker: str, text: str):
+    # ParticipantListener already prints each transcript.
+    pass
 
 
 async def start_listener(
@@ -44,7 +50,8 @@ async def start_listener(
     )
 
     listener = ParticipantListener(
-        participant
+        participant,
+        on_transcript,
     )
 
     listeners[identity] = listener
@@ -90,7 +97,7 @@ async def entrypoint(ctx: JobContext):
     )
 
     await ctx.connect(
-        auto_subscribe=rtc.AutoSubscribe.AUDIO_ONLY
+        auto_subscribe=AutoSubscribe.AUDIO_ONLY
     )
 
     ctx.room.on(

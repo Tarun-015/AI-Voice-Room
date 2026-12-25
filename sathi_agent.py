@@ -15,14 +15,14 @@ from livekit.agents import (
 )
 
 from livekit.agents.voice.room_io import RoomOptions
-from livekit.plugins import elevenlabs
+
+from app.bot_runtime import create_tts, report_reply
+from app.routing.bot_control import BOT_CONTROL_TOPIC
 
 
 load_dotenv()
 
 server = AgentServer()
-
-BOT_CONTROL_TOPIC = "roxstar.bot.control"
 
 
 # ============================================================
@@ -154,18 +154,11 @@ async def entrypoint(ctx: JobContext):
     # --------------------------------------------------------
 
     session = AgentSession(
-        stt=inference.STT(
-            model="deepgram/nova-3",
-            language="multi",
-        ),
-
         llm=inference.LLM(
             model="google/gemini-3-flash-preview",
         ),
 
-        tts=elevenlabs.TTS(
-            model="eleven_multilingual_v2",
-        ),
+        tts=await create_tts("sathi", gender="female"),
     )
 
     # --------------------------------------------------------
@@ -173,22 +166,20 @@ async def entrypoint(ctx: JobContext):
     # --------------------------------------------------------
 
     await session.start(
-    agent=RoxstarSathi(),
-    room=ctx.room,
-    room_options=RoomOptions(
-        audio_input=False,
-        text_input=False,
-        audio_output=True,
-        text_output=True,
-    ),
-)
+        agent=RoxstarSathi(),
+        room=ctx.room,
+        room_options=RoomOptions(
+            audio_input=False,
+            text_input=False,
+            audio_output=True,
+            text_output=True,
+            # Stay when one of several humans leaves.
+            close_on_disconnect=False,
+        ),
+    )
 
     print("[SATHI] AI session started.")
-    print("[SATHI] Session state:", session.state)
-
-    print(
-        "[SATHI] AI session started."
-    )
+    print("[SATHI] Session state:", session.agent_state)
 
     print(
         "ROXSTAR AI SATHI joined room "
@@ -384,6 +375,8 @@ RESPONSE RULES:
                     "[SATHI] Response completed."
                 )
 
+            await report_reply(ctx.room, "sathi", handle)
+
         except Exception as e:
 
             print(
@@ -424,12 +417,6 @@ RESPONSE RULES:
         "[SATHI] Waiting for routed conversation "
         "commands..."
     )
-
-    # ========================================================
-    # KEEP AGENT ALIVE
-    # ========================================================
-
-    await asyncio.Event().wait()
 
 
 # ============================================================

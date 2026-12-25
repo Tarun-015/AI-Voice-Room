@@ -2,7 +2,18 @@ from dataclasses import dataclass
 import json
 
 
+# multi_user_input -> bot
 BOT_CONTROL_TOPIC = "roxstar.bot.control"
+
+# bot -> multi_user_input: what the bot actually said
+BOT_REPLY_TOPIC = "roxstar.bot.reply"
+
+# multi_user_input -> everyone: one line of the conversation
+TRANSCRIPT_TOPIC = "roxstar.transcript"
+
+
+def encode_line(speaker: str, text: str) -> str:
+    return json.dumps({"speaker": speaker, "text": text})
 
 
 @dataclass

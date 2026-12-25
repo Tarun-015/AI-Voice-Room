@@ -4,6 +4,11 @@ from livekit import rtc
 from livekit.agents import inference, stt
 
 
+# STT finalizes a segment after a very short pause, so one sentence can
+# arrive in several pieces. Wait this long for more before answering.
+END_OF_TURN_SECONDS = 0.8
+
+
 class ParticipantListener:
     """
     Listens to one human participant.
@@ -16,7 +21,7 @@ class ParticipantListener:
             ↓
         streaming STT
             ↓
-        final transcript
+        segments joined into one turn
     """
 
     def __init__(
@@ -36,6 +41,8 @@ class ParticipantListener:
         self.stream = None
         self.stt_task = None
         self.audio_task = None
+        self.flush_task = None
+        self.segments = []
 
         self.running = False
 
@@ -62,6 +69,8 @@ class ParticipantListener:
         await self.audio_task
 
     async def _read_audio(self):
+
+        audio_stream = None
 
         try:
             audio_stream = rtc.AudioStream.from_participant(
@@ -95,7 +104,38 @@ class ParticipantListener:
             )
 
         finally:
-            await audio_stream.aclose()
+            if audio_stream is not None:
+                await audio_stream.aclose()
+
+    def _restart_turn_timer(self):
+
+        if self.flush_task:
+            self.flush_task.cancel()
+
+        self.flush_task = asyncio.create_task(
+            self._flush_turn()
+        )
+
+    async def _flush_turn(self):
+
+        await asyncio.sleep(END_OF_TURN_SECONDS)
+
+        # From here on, new speech must not cancel this turn.
+        self.flush_task = None
+
+        text = " ".join(self.segments)
+        self.segments = []
+
+        print(
+            f"\n[TRANSCRIPT]"
+            f"\n  speaker={self.identity}"
+            f"\n  text={text}\n"
+        )
+
+        await self.on_transcript(
+            self.identity,
+            text,
+        )
 
     async def _read_transcripts(self):
 
@@ -103,7 +143,10 @@ class ParticipantListener:
 
             async for event in self.stream:
 
-                if event.type != stt.SpeechEventType.FINAL_TRANSCRIPT:
+                if event.type not in (
+                    stt.SpeechEventType.INTERIM_TRANSCRIPT,
+                    stt.SpeechEventType.FINAL_TRANSCRIPT,
+                ):
                     continue
 
                 if not event.alternatives:
@@ -118,16 +161,12 @@ class ParticipantListener:
                 if not text:
                     continue
 
-                print(
-                    f"\n[TRANSCRIPT]"
-                    f"\n  speaker={self.identity}"
-                    f"\n  text={text}\n"
-                )
+                if event.type == stt.SpeechEventType.FINAL_TRANSCRIPT:
+                    self.segments.append(text)
 
-                await self.on_transcript(
-                    self.identity,
-                    text,
-                )
+                # Still talking: hold back what we have so far.
+                if self.segments:
+                    self._restart_turn_timer()
 
         except asyncio.CancelledError:
             pass
@@ -155,6 +194,9 @@ class ParticipantListener:
 
         if self.stt_task:
             self.stt_task.cancel()
+
+        if self.flush_task:
+            self.flush_task.cancel()
 
         if self.stream:
             await self.stream.aclose()

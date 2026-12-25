@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Talk Room</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 20%, transparent); --live: #1f9d61; }
+  * { box-sizing: border-box; }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 720px; margin: 0 auto; padding: 32px 16px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  p { margin: 0 0 16px; }
+  form, .bar { display: flex; gap: 8px; margin: 16px 0; }
+  input { flex: 1; min-width: 0; }
+  input, button { font: inherit; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; }
+  button { cursor: pointer; }
+  ul { list-style: none; padding: 0; margin: 0 0 24px; display: flex; flex-wrap: wrap; gap: 8px; }
+  li { border: 2px solid var(--line); border-radius: 6px; padding: 6px 12px; }
+  li.speaking { border-color: var(--live); }
+  #log { border-top: 1px solid var(--line); padding-top: 16px; }
+  #log div { margin-bottom: 8px; overflow-wrap: anywhere; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>AI Talk Room</h1>
+<p id="status" role="status">Enter your name to join. Say "Dost" or "Sathi" to pick who answers.</p>
+
+<form id="join">
+  <input id="name" aria-label="Your name" placeholder="Your name" maxlength="40" required autofocus>
+  <button>Join</button>
+</form>
+
+<main id="room" hidden>
+  <div class="bar">
+    <button id="mute">Mute</button>
+    <button id="leave">Leave</button>
+  </div>
+  <ul id="people" aria-label="People in the room"></ul>
+  <div id="log" aria-live="polite"></div>
+</main>
+
+<script src="/web/livekit-client.umd.js"></script>
+<script>
+const { Room, RoomEvent, Track, DisconnectReason } = LivekitClient;
+const $ = id => document.getElementById(id);
+const LABELS = { "roxstar-dost": "Dost (AI)", "roxstar-sathi": "Sathi (AI)" };
+const label = id => LABELS[id] || id;
+const status = text => { $("status").textContent = text; };
+let room;
+
+function drawPeople() {
+  const people = [room.localParticipant, ...room.remoteParticipants.values()]
+    .filter(p => p.identity !== "roxstar-input");
+  $("people").replaceChildren(...people.map(p => {
+    const li = document.createElement("li");
+    li.textContent = label(p.identity) + (p === room.localParticipant ? " (you)" : "");
+    li.classList.toggle("speaking", p.isSpeaking);
+    return li;
+  }));
+  const missing = ["roxstar-input", "roxstar-dost", "roxstar-sathi"]
+    .filter(id => !room.remoteParticipants.has(id));
+  status(missing.length ? "Waiting for the bots to join…" : "Connected. Start talking.");
+}
+
+function addLine({ speaker, text }) {
+  const div = document.createElement("div");
+  const who = document.createElement("strong");
+  who.textContent = label(speaker) + ": ";
+  div.append(who, text);
+  $("log").append(div);
+  div.scrollIntoView({ block: "nearest" });
+}
+
+function showJoin(message) {
+  document.querySelectorAll("audio").forEach(a => a.remove());
+  $("room").hidden = true;
+  $("join").hidden = false;
+  status(message);
+}
+
+$("join").onsubmit = async event => {
+  event.preventDefault();
+  const button = $("join").querySelector("button");
+  button.disabled = true;
+  status("Joining…");
+  try {
+    const response = await fetch("/token?name=" + encodeURIComponent($("name").value));
+    const info = await response.json();
+    if (!response.ok) throw new Error(info.error);
+
+    room = new Room();
+    for (const e of [RoomEvent.ParticipantConnected, RoomEvent.ParticipantDisconnected, RoomEvent.ActiveSpeakersChanged])
+      room.on(e, drawPeople);
+    room.on(RoomEvent.TrackSubscribed, track => {
+      if (track.kind === Track.Kind.Audio) document.body.append(track.attach());
+    });
+    room.on(RoomEvent.TrackUnsubscribed, track => track.detach().forEach(el => el.remove()));
+    room.on(RoomEvent.DataReceived, (data, from, _kind, topic) => {
+      if (topic === "roxstar.transcript" && from?.identity === "roxstar-input")
+        addLine(JSON.parse(new TextDecoder().decode(data)));
+    });
+    room.on(RoomEvent.Disconnected, reason => showJoin(
+      reason === DisconnectReason.DUPLICATE_IDENTITY
+        ? "Someone joined with the same name. Pick another one."
+        : "You left the room."));
+
+    await room.connect(info.url, info.token);
+    $("log").replaceChildren();
+    $("mute").textContent = "Mute";
+    $("join").hidden = true;
+    $("room").hidden = false;
+    drawPeople();
+    try {
+      await room.localParticipant.setMicrophoneEnabled(true);
+    } catch (error) {
+      $("mute").textContent = "Unmute";
+      status("Microphone unavailable: " + error.message + ". Allow it, then press Unmute.");
+    }
+  } catch (error) {
+    showJoin("Could not join: " + error.message);
+  } finally {
+    button.disabled = false;
+  }
+};
+
+$("mute").onclick = async () => {
+  const me = room.localParticipant;
+  try {
+    await me.setMicrophoneEnabled(!me.isMicrophoneEnabled);
+  } catch (error) {
+    status("Microphone unavailable: " + error.message);
+  }
+  $("mute").textContent = me.isMicrophoneEnabled ? "Mute" : "Unmute";
+};
+$("leave").onclick = () => room.disconnect();
+</script>
+</body>
+</html>

@@ -17,14 +17,13 @@ from livekit.agents import (
 
 from livekit.agents.voice.room_io import RoomOptions
 
-from livekit.plugins import elevenlabs
+from app.bot_runtime import create_tts, report_reply
+from app.routing.bot_control import BOT_CONTROL_TOPIC
 
 
 load_dotenv()
 
 server = AgentServer()
-
-BOT_CONTROL_TOPIC = "roxstar.bot.control"
 
 
 class RoxstarDost(Agent):
@@ -102,18 +101,11 @@ async def entrypoint(ctx: JobContext):
     )
 
     session = AgentSession(
-        stt=inference.STT(
-            model="deepgram/nova-3",
-            language="multi",
-        ),
-
         llm=inference.LLM(
             model="google/gemini-3-flash-preview",
         ),
 
-        tts=elevenlabs.TTS(
-            model="eleven_multilingual_v2",
-        ),
+        tts=await create_tts("dost", gender="male"),
     )
 
     # --------------------------------------------------
@@ -132,9 +124,11 @@ async def entrypoint(ctx: JobContext):
             text_input=False,
             audio_output=True,
             text_output=True,
+            # Stay when one of several humans leaves.
+            close_on_disconnect=False,
         ),
     )
-    print("[DOST] SESSION STATE:", session.state)
+    print("[DOST] SESSION STATE:", session.agent_state)
 
     await ctx.connect()
 
@@ -284,6 +278,8 @@ IMPORTANT:
                     f"{handle.exception()}"
                 )
 
+            await report_reply(ctx.room, "dost", handle)
+
         except Exception as e:
 
             print(
@@ -293,20 +289,17 @@ IMPORTANT:
     def on_data_received(packet: rtc.DataPacket):
         asyncio.create_task(
             handle_control_message(packet)
-    )
+        )
 
     ctx.room.on(
         "data_received",
         on_data_received,
-)
+    )
 
     print(
         "[DOST] Waiting for routed conversation "
         "commands..."
     )
-
-    # Keep the worker alive.
-    await asyncio.Event().wait()
 
 
 if __name__ == "__main__":

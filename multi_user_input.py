@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 from dotenv import load_dotenv
 from livekit import rtc
@@ -20,7 +21,10 @@ from app.memory.conversation_manager import (
 
 from app.routing.bot_control import (
     BOT_CONTROL_TOPIC,
+    BOT_REPLY_TOPIC,
+    TRANSCRIPT_TOPIC,
     BotCommand,
+    encode_line,
 )
 
 
@@ -66,6 +70,16 @@ async def send_bot_command(result: dict):
 
     try:
 
+        # Stop the other bot so the two never talk over each other.
+        other = "sathi" if bot == "dost" else "dost"
+
+        await room.local_participant.publish_data(
+            json.dumps({"type": "interrupt"}),
+            reliable=True,
+            destination_identities=[f"roxstar-{other}"],
+            topic=BOT_CONTROL_TOPIC,
+        )
+
         await room.local_participant.publish_data(
             command.to_json(),
             reliable=True,
@@ -86,6 +100,40 @@ async def send_bot_command(result: dict):
             f"Could not send command to "
             f"{bot}: {e}"
         )
+
+
+async def publish_transcript(speaker: str, text: str):
+    """Let clients display the conversation."""
+
+    try:
+        await room.local_participant.publish_data(
+            encode_line(speaker, text),
+            reliable=True,
+            topic=TRANSCRIPT_TOPIC,
+        )
+    except Exception as e:
+        print(f"[TRANSCRIPT ERROR] {e}")
+
+
+async def handle_bot_reply(packet: rtc.DataPacket):
+
+    # Only the bots may add bot lines to the memory.
+    if (
+        packet.topic != BOT_REPLY_TOPIC
+        or packet.participant is None
+        or packet.participant.identity not in AI_IDENTITIES
+    ):
+        return
+
+    speaker = packet.participant.identity
+    text = json.loads(packet.data)["text"]
+
+    conversation_manager.memory.add_turn(
+        speaker=speaker,
+        text=text,
+    )
+
+    await publish_transcript(speaker, text)
 
 
 async def handle_transcript(
@@ -123,6 +171,8 @@ async def handle_transcript(
             f"\nBot: {result['bot']}"
             f"\nReason: {result['reason']}"
         )
+
+        await publish_transcript(speaker, text)
 
         await send_bot_command(result)
 
@@ -176,10 +226,11 @@ async def start_listener(
 
     finally:
 
-        listeners.pop(
-            identity,
-            None,
-        )
+        # The person may already have rejoined with a new listener.
+        if listeners.get(identity) is listener:
+            listeners.pop(identity)
+
+        await listener.stop()
 
 
 async def stop_listener(
@@ -239,6 +290,13 @@ async def entrypoint(
         "\n ROXSTAR MULTI-USER INPUT"
         f"\n ROOM: {room.name}"
         "\n======================================\n"
+    )
+
+    room.on(
+        "data_received",
+        lambda packet: asyncio.create_task(
+            handle_bot_reply(packet)
+        ),
     )
 
     # Subscribe to audio from human participants.
@@ -346,9 +404,6 @@ async def entrypoint(
     print(
         "[ROOM] Waiting for human speech..."
     )
-
-    # Keep worker alive.
-    await asyncio.Event().wait()
 
 
 if __name__ == "__main__":
